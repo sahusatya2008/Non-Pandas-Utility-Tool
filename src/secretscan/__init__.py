@@ -11,6 +11,7 @@ from .rules import Rule, SecretMatch, RULES
 from .scanner import scan
 from .report import (
     to_json,
+    to_sarif,
     render_html,
     format_console,
     summary,
@@ -23,6 +24,7 @@ __all__ = [
     "RULES",
     "scan",
     "to_json",
+    "to_sarif",
     "render_html",
     "format_console",
     "summary",

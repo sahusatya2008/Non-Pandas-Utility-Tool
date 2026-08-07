@@ -52,11 +52,11 @@ safely.
 | **Specific rules** | 15 provider patterns |
 | **Generic rule** | 1 keyword-aware, entropy-scored rule |
 | **Runtime dependencies** | **Zero** (Python ≥ 3.9 standard library only) |
-| **Output formats** | Console (ANSI/plain), JSON, self-contained HTML |
+| **Output formats** | Console (ANSI/plain), JSON, SARIF 2.1.0, self-contained HTML |
 | **Redaction** | Masked by default; `--reveal` to opt in |
 | **Hardening** | HTML escaping, terminal-control sanitization, atomic writes, FIFO/device skip |
 | **Exit codes** | `0` clean · `1` findings · `2` usage error |
-| **Test coverage** | 53 passing unit/integration tests |
+| **Test coverage** | 56 passing unit/integration tests |
 
 ### Key capabilities
 
@@ -220,7 +220,7 @@ flowchart TD
     G --> H["match_line(line, rule) × 16 rules"]
     H --> I["Cross-rule dedup<br/>specific wins over generic"]
     I --> J["SecretMatch<br/>file · line · column · secret · context"]
-    J --> K["Reports<br/>console · JSON · HTML"]
+    J --> K["Reports<br/>console · JSON · SARIF · HTML"]
 ```
 
 ### Detection pipeline
@@ -254,7 +254,7 @@ sequenceDiagram
     RU-->>SC: SecretMatch[]
     SC->>SC: dedup · annotate context (masked)
     SC-->>CLI: sorted matches
-    CLI->>RE: to_json / render_html / format_console
+    CLI->>RE: to_json / to_sarif / render_html / format_console
     RE-->>CLI: masked report
 ```
 
@@ -318,7 +318,9 @@ runtime / file (relative)
 ### 1. Continuous integration / CD gates
 Run `secretscan . --severity high` as a CI step; the exit code (`0`/`1`)
 fail the pipeline the moment a high-severity credential is introduced, before
-it reaches `main`.
+it reaches `main`. Emit `--sarif` output and upload it with
+`github/codeql-action/upload-sarif` to surface findings directly in the
+Security tab.
 
 ### 2. Pre-commit & local hygiene
 Scan the working tree before committing to prevent accidental commits of
@@ -331,7 +333,7 @@ credential classes, their locations, and severities, then revoke and rotate
 each one systematically.
 
 ### 4. Compliance & audit evidence
-Generate JSON or self-contained HTML reports as auditable artifacts for
+Generate JSON, SARIF, or self-contained HTML reports as auditable artifacts for
 security reviews, PCI / SOC 2 / ISO 27001 narratives, and vendor assessments.
 Masked reports are safe to attach to tickets.
 
@@ -368,6 +370,7 @@ secretscan PATH [PATH...] [options]
 
   --json OUT              write a JSON report to OUT
   --html OUT              write a self-contained HTML report to OUT
+  --sarif OUT             write a SARIF 2.1.0 report to OUT (GitHub code scanning)
   --ignore GLOB           additional ignore glob (repeatable)
   --no-default-ignores    disable the built-in ignore list
   --max-size BYTES        skip files larger than BYTES (default 5 MiB)
@@ -388,6 +391,7 @@ secretscan . \
   --ignore '*.lock' --ignore '*.min.js' \
   --severity high \
   --json   report.json \
+  --sarif  report.sarif \
   --html   report.html
 ```
 
@@ -410,7 +414,7 @@ JSON report (masked by default):
 ```json
 {
   "tool": "secretscan",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "scanned_files": 12,
   "summary": { "total": 2, "files": 2, "by_severity": { "high": 2 } },
   "findings": [
@@ -423,14 +427,74 @@ JSON report (masked by default):
 }
 ```
 
+SARIF 2.1.0 report (GitHub code scanning — always masked):
+
+```json
+{
+  "$schema": "https://json.schemastore.org/sarif-2.1.0.json",
+  "version": "2.1.0",
+  "runs": [
+    {
+      "tool": {
+        "driver": {
+          "name": "secretscan",
+          "version": "0.2.0",
+          "rules": [
+            {
+              "id": "github-classic",
+              "shortDescription": { "text": "GitHub personal access token" },
+              "defaultConfiguration": { "level": "error" },
+              "properties": { "security-severity": "7.8" }
+            }
+          ]
+        }
+      },
+      "results": [
+        {
+          "ruleId": "github-classic",
+          "level": "error",
+          "message": { "text": "GitHub personal access token detected" },
+          "locations": [
+            {
+              "physicalLocation": {
+                "artifactLocation": { "uri": "src/tok.py" },
+                "region": { "startLine": 1, "startColumn": 12,
+                            "snippet": { "text": "GH_TOKEN = \"********\"" } }
+              }
+            }
+          ],
+          "partialFingerprints": {
+            "primaryLocationLineHash": "6bb7337a32c6...",
+            "secretscanFingerprint": "4f82422671d8..."
+          }
+        }
+      ]
+    }
+  ]
+}
+```
+
+SARIF severity mapping (`level` / `security-severity`):
+
+| Rule severity | SARIF `level` | `security-severity` |
+| --- | --- | --- |
+| `high` | `error` | `7.8` |
+| `medium` | `warning` | `5.3` |
+| `low` | `note` | `2.9` |
+
+The report is validated against the official
+`sarif-schema-2.1.0.json` and can be uploaded to GitHub code scanning, for
+example with the `github/codeql-action/upload-sarif` action.
+
 ---
 
 ## VII. Security Design
 
 `secretscan` treats *its own output* as an attack surface and defends it:
 
-- **Default redaction.** Every output path (console, JSON, HTML) masks secrets
-  unless `--reveal` is given. `--reveal` is a deliberate, visible opt-in.
+- **Default redaction.** Every output path (console, JSON, SARIF, HTML) masks
+  secrets unless `--reveal` is given. `--reveal` is a deliberate, visible
+  opt-in. SARIF snippets are always the masked context lines.
 - **HTML injection resistance.** All user-controlled text — file names, rule
   names, severities, contexts, masked secrets — is HTML-escaped
   (`html.escape`) before interpolation, and the JavaScript shipped in the
@@ -457,21 +521,22 @@ JSON report (masked by default):
 
 ## VIII. Testing & Verification
 
-The suite (53 tests) verifies behaviour at every layer:
+The suite (56 tests) verifies behaviour at every layer:
 
 | Layer | Coverage |
 | --- | --- |
 | **Rules** | Each provider regex matches its canonical token shape; entropy severity boundaries; placeholder/URL/member-expression suppression; quote balancing; masking invariants |
 | **Scanner** | Single file, recursion, sorting, ignore globs, default ignores, binary/oversized/FIFO/symlink handling, cross-rule dedup, full-occurrence context masking |
-| **Report** | JSON structure & redaction, reveal opt-in, summary counts, HTML escaping of hostile names, empty-report rendering, console summary/context, terminal-control stripping, atomic-write idempotence |
+| **Report** | JSON structure & redaction, reveal opt-in, summary counts, SARIF 2.1.0 structure/levels/fingerprints & schema validation, HTML escaping of hostile names, empty-report rendering, console summary/context, terminal-control stripping, atomic-write idempotence |
 | **CLI** | Exit codes (0/1/2), severity filters, ignore flags, version handling, report-write error paths, `--max-size` validation |
 
 ```sh
-python -m pytest -q        # 53 passed
+python -m pytest -q        # 56 passed
 ```
 
 Verification is also performed against the built wheel in a clean environment
-(end-to-end scan → masked console/JSON/HTML → structural HTML parse), and
+(end-to-end scan → masked console/JSON/SARIF/HTML → SARIF schema
+validation → structural HTML parse), and
 package builds (`uv build`) are checked to succeed with `README.md`,
 `LICENSE`, and `py.typed` included.
 
@@ -489,7 +554,7 @@ pattern matching for known token shapes with a Shannon-entropy heuristic over
 keyword-aware key–value assignments. A controlled design — fixed format
 anchors, a 4.30 bits/char entropy decision boundary, and layered
 false-positive suppression — yields deterministic, shareable, injection-safe
-reports. An evaluation across 53 tests demonstrates correct detection across
+reports. An evaluation across 56 tests demonstrates correct detection across
 all shipped rules, correct masking invariants, and robust handling of hostile
 inputs.
 
@@ -549,7 +614,7 @@ one dependency-free package with a formal threat model for its own reports.
    sweep, cross-rule deduplication, context redaction, deterministic sort.
 4. **Output hardening** — HTML escaping, terminal-control stripping, atomic
    writes, mask-by-default.
-5. **Verification** — 53 unit/integration tests plus clean-environment wheel
+5. **Verification** — 56 unit/integration tests plus clean-environment wheel
    and end-to-end checks.
 
 ### 6. Evaluation
@@ -562,11 +627,11 @@ one dependency-free package with a formal threat model for its own reports.
   URLs, unquoted member expressions (`process.env.PASSWORD`), and unbalanced
   quotes are all rejected by dedicated tests.
 - **Redaction invariants.** Full secrets never appear in default console,
-  JSON, or HTML output; context masks every occurrence; `--reveal` is the
-  single opt-in.
+  JSON, SARIF, or HTML output; context masks every occurrence; `--reveal` is
+  the single opt-in (SARIF remains masked).
 - **Robustness.** FIFO/device nodes, oversized files, binary files, symlink
   escapes, hostile file names, and control-character injection are exercised
-  in the suite. All 53 tests pass under warnings-as-errors.
+  in the suite. All 56 tests pass under warnings-as-errors.
 
 ### 7. Limitations & Future Work
 

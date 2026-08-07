@@ -6,6 +6,7 @@ from secretscan.report import (
     render_html,
     summary,
     to_json,
+    to_sarif,
     write_atomic,
 )
 from secretscan.rules import SecretMatch
@@ -38,6 +39,35 @@ def test_to_json_valid_with_control_chars_in_filename():
     hostile = _match(file="a\x1b[31mred\x1b[0m.py")
     data = json.loads(to_json([hostile]))  # must remain valid JSON
     assert data["findings"][0]["file"] == "a\x1b[31mred\x1b[0m.py"
+
+
+def test_to_sarif_structure_and_masked():
+    doc = json.loads(to_sarif([_match()]))
+    assert doc["version"] == "2.1.0"
+    run = doc["runs"][0]
+    assert run["tool"]["driver"]["name"] == "secretscan"
+    res = run["results"][0]
+    assert res["ruleId"] == "github-classic"
+    assert res["level"] == "error"          # high severity
+    assert res["locations"][0]["physicalLocation"]["region"]["startLine"] == 3
+    assert res["locations"][0]["physicalLocation"]["artifactLocation"]["uri"] == "a.py"
+    assert "partialFingerprints" in res
+    assert FAKE_GITHUB not in json.dumps(doc)  # always masked
+
+
+def test_to_sarif_severity_levels_and_rules():
+    m_high = _match(file="h.py", severity="high")
+    m_med = _match(file="m.py", severity="medium")
+    m_low = _match(file="l.py", severity="low")
+    doc = json.loads(to_sarif([m_high, m_med, m_low]))
+    run = doc["runs"][0]
+    by_file = {r["locations"][0]["physicalLocation"]["artifactLocation"]["uri"]: r
+               for r in run["results"]}
+    assert by_file["h.py"]["level"] == "error"
+    assert by_file["m.py"]["level"] == "warning"
+    assert by_file["l.py"]["level"] == "note"
+    rule = run["tool"]["driver"]["rules"][0]
+    assert rule["properties"]["security-severity"] == "7.8"
 
 
 def test_summary_counts():

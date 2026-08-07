@@ -1,8 +1,9 @@
 """Command-line interface for secretscan.
 
     secretscan PATH [PATH...] [--json out.json] [--html out.html]
-                  [--ignore GLOB] [--max-size BYTES] [--exit-zero]
-                  [--severity LEVEL] [--reveal] [--quiet] [--no-color]
+                  [--sarif out.sarif] [--ignore GLOB] [--max-size BYTES]
+                  [--exit-zero] [--severity LEVEL] [--reveal] [--quiet]
+                  [--no-color]
 
 Exit codes: 0 = clean (or --exit-zero), 1 = findings, 2 = usage error.
 """
@@ -15,7 +16,13 @@ import sys
 from typing import List, Optional
 
 from ._version import __version__
-from .report import format_console, render_html, to_json, write_atomic
+from .report import (
+    format_console,
+    render_html,
+    to_json,
+    to_sarif,
+    write_atomic,
+)
 from .rules import SecretMatch
 from .scanner import ScanOptions, scan, scanned_file_count
 
@@ -41,6 +48,8 @@ def _cli() -> argparse.ArgumentParser:
                         help="write a JSON report to OUT")
     parser.add_argument("--html", default=None, metavar="OUT",
                         help="write an HTML report to OUT")
+    parser.add_argument("--sarif", default=None, metavar="OUT",
+                        help="write a SARIF 2.1.0 report to OUT (GitHub code scanning)")
     parser.add_argument("--ignore", action="append", default=None, metavar="GLOB",
                         help="additional ignore glob (repeatable)")
     parser.add_argument("--no-default-ignores", action="store_true",
@@ -108,6 +117,13 @@ def main(argv: Optional[List[str]] = None) -> int:
             print("secretscan: cannot write HTML report: %s" % exc,
                   file=sys.stderr)
             return 2
+    if args.sarif:
+        try:
+            write_atomic(to_sarif(matches), args.sarif)
+        except OSError as exc:
+            print("secretscan: cannot write SARIF report: %s" % exc,
+                  file=sys.stderr)
+            return 2
 
     try:
         print(format_console(matches, reveal=args.reveal, quiet=args.quiet,
@@ -116,6 +132,8 @@ def main(argv: Optional[List[str]] = None) -> int:
             print("secretscan: JSON report written to %s" % args.json)
         if args.html:
             print("secretscan: HTML report written to %s" % args.html)
+        if args.sarif:
+            print("secretscan: SARIF report written to %s" % args.sarif)
     except BrokenPipeError:
         return 0
 

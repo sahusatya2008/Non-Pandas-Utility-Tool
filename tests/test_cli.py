@@ -45,6 +45,18 @@ def test_html_report(tmp_path, make_file):
     assert FAKE_GITHUB not in html
 
 
+def test_sarif_report(tmp_path, make_file):
+    make_file("bad.py", 'x = "%s"' % FAKE_GITHUB)
+    out = tmp_path / "report.sarif"
+    assert main([str(tmp_path), "--sarif", str(out)]) == 1
+    doc = json.loads(out.read_text())
+    assert doc["version"] == "2.1.0"
+    assert doc["runs"][0]["tool"]["driver"]["name"] == "secretscan"
+    res = doc["runs"][0]["results"]
+    assert len(res) == 1
+    assert res[0]["locations"][0]["physicalLocation"]["artifactLocation"]["uri"] == "bad.py"
+
+
 def test_severity_filter(tmp_path, make_file):
     make_file("a.py", 'x = "%s"' % FAKE_GITHUB)          # high
     make_file("b.py", 'x = "%s"' % FAKE_STRIPE)          # high (stripe-live)
@@ -88,3 +100,4 @@ def test_report_write_error_exit_two(tmp_path, make_file):
     make_file("bad.py", 'x = "%s"' % FAKE_GITHUB)
     assert main([str(tmp_path), "--json", str(tmp_path)]) == 2
     assert main([str(tmp_path), "--html", str(tmp_path)]) == 2
+    assert main([str(tmp_path), "--sarif", str(tmp_path)]) == 2

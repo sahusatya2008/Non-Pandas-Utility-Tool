@@ -6,13 +6,14 @@ are safe to share. All HTML is escaped; nothing is executed.
 
 from __future__ import annotations
 
+import hashlib
 import html as _html
 import json
 import re
-from typing import Any, Dict, List, Sequence
+from typing import Any, Dict, List, Optional, Sequence
 
 from ._version import __version__
-from .rules import SecretMatch, mask
+from .rules import RULES, SecretMatch, mask
 
 _SEVERITY_COLOR = {"high": "31", "medium": "33", "low": "36"}  # ANSI codes
 
@@ -73,6 +74,114 @@ def to_json(
         "scanned_files": scanned_files,
         "summary": summary(matches),
         "findings": [_match_dict(m, reveal) for m in matches],
+    }
+    return json.dumps(data, indent=2, ensure_ascii=False)
+
+
+# ---------------------------------------------------------------------------
+# SARIF 2.1.0 (GitHub code scanning) output
+# ---------------------------------------------------------------------------
+
+_INFORMATION_URI = "https://github.com/sahusatya2008/Non-Pandas-Utility-Tool"
+
+#: SARIF ``level`` per severity.
+_SARIF_LEVEL = {"high": "error", "medium": "warning", "low": "note"}
+
+#: GitHub ``security-severity`` score (0.0–10.0) per severity.
+_SARIF_SCORE = {"high": "7.8", "medium": "5.3", "low": "2.9"}
+
+_RULE_BY_ID = {r.rule_id: r for r in RULES}
+
+
+def _sha256(*parts: Any) -> str:
+    digest = hashlib.sha256()
+    for part in parts:
+        digest.update(str(part).encode("utf-8"))
+        digest.update(b"\x00")
+    return digest.hexdigest()
+
+
+def to_sarif(
+    matches: Sequence[SecretMatch],
+    *,
+    version: str = __version__,
+    information_uri: str = _INFORMATION_URI,
+) -> str:
+    """Render matches as a SARIF 2.1.0 document for GitHub code scanning.
+
+    Snippets are the masked context lines, so no secret material ever leaves
+    the process in this format.
+    """
+    ordered = sorted(matches, key=lambda m: (m.file, m.line, m.column))
+    rule_ids: List[str] = []
+    for m in ordered:
+        if m.rule_id not in rule_ids:
+            rule_ids.append(m.rule_id)
+
+    rules: List[Dict[str, Any]] = []
+    rule_index: Dict[str, int] = {}
+    for index, rid in enumerate(rule_ids):
+        rule = _RULE_BY_ID.get(rid)
+        name = rule.name if rule else rid
+        severity = rule.severity if rule else "medium"
+        rules.append({
+            "id": rid,
+            "name": name,
+            "shortDescription": {"text": name},
+            "fullDescription": {
+                "text": "%s detected by secretscan." % name,
+            },
+            "defaultConfiguration": {
+                "level": _SARIF_LEVEL.get(severity, "warning"),
+            },
+            "helpUri": information_uri,
+            "properties": {
+                "tags": ["security", "secrets"],
+                "security-severity": _SARIF_SCORE.get(severity, "5.3"),
+            },
+        })
+        rule_index[rid] = index
+
+    results: List[Dict[str, Any]] = []
+    for m in ordered:
+        snippet = m.context[:200]
+        results.append({
+            "ruleId": m.rule_id,
+            "ruleIndex": rule_index[m.rule_id],
+            "level": _SARIF_LEVEL.get(m.severity, "warning"),
+            "message": {"text": "%s detected" % (m.rule_name or m.rule_id)},
+            "locations": [{
+                "physicalLocation": {
+                    "artifactLocation": {"uri": m.file},
+                    "region": {
+                        "startLine": m.line,
+                        "startColumn": m.column,
+                        "snippet": {"text": snippet},
+                    },
+                }
+            }],
+            "partialFingerprints": {
+                "primaryLocationLineHash": _sha256(snippet),
+                "secretscanFingerprint": _sha256(
+                    m.rule_id, m.file, m.line, m.column
+                ),
+            },
+        })
+
+    data = {
+        "$schema": "https://json.schemastore.org/sarif-2.1.0.json",
+        "version": "2.1.0",
+        "runs": [{
+            "tool": {
+                "driver": {
+                    "name": "secretscan",
+                    "informationUri": information_uri,
+                    "version": version,
+                    "rules": rules,
+                }
+            },
+            "results": results,
+        }],
     }
     return json.dumps(data, indent=2, ensure_ascii=False)
 
